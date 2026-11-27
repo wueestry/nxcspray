@@ -1,15 +1,16 @@
 #!/bin/bash
 
 # Usage:
-#   nxcspray <protocols|all> <targets> -u <username> -p <password>
+#   nxcspray <protocols|all> <targets> -u <username> [-p <password> | -H <hash>]
 #
 # Examples:
 #   nxcspray all 10.10.10.10 -u bob -p password
+#   nxcspray all 10.10.10.10 -u bob -H aad3b435b51404eeaad3b435b51404ee
 #   nxcspray smb,ldap,winrm hosts.txt -u bob -p password
 
 # ---- Argument Validation ----
 if [ "$#" -lt 4 ]; then
-    echo "[-] Usage: $0 <protocols|all> <targets> -u <username> -p <password>"
+    echo "[-] Usage: $0 <protocols|all> <targets> -u <username> [-p <password> | -H <hash>]"
     exit 1
 fi
 
@@ -19,11 +20,13 @@ shift 2
 
 USER=""
 PASS=""
+HASH=""
 
-while getopts "u:p:" opt; do
+while getopts "u:p:H:" opt; do
     case $opt in
         u) USER="$OPTARG" ;;
         p) PASS="$OPTARG" ;;
+        H) HASH="$OPTARG" ;;
         *)
             echo "[-] Invalid flag"
             exit 1
@@ -31,9 +34,18 @@ while getopts "u:p:" opt; do
     esac
 done
 
-if [ -z "$USER" ] || [ -z "$PASS" ]; then
-    echo "[-] Missing required flags: -u <username> -p <password>"
+if [ -z "$USER" ] || ( [ -z "$PASS" ] && [ -z "$HASH" ] ); then
+    echo "[-] Missing required flags: -u <username> and either -p <password> or -H <hash>"
     exit 1
+fi
+
+# prefer hash when provided
+if [ -n "$HASH" ]; then
+    CRED_FLAG="-H"
+    CRED_VALUE="$HASH"
+else
+    CRED_FLAG="-p"
+    CRED_VALUE="$PASS"
 fi
 
 # ---- Protocol Handling ----
@@ -56,6 +68,6 @@ for PROTO in "${PROTO_ARRAY[@]}"; do
 
     for TARGET in $TARGETS; do
         echo "    -> Target: $TARGET"
-        nxc "$PROTO" "$TARGET" -u "$USER" -p "$PASS"
+        nxc "$PROTO" "$TARGET" -u "$USER" $CRED_FLAG "$CRED_VALUE"
     done
 done
