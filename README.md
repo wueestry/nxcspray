@@ -29,3 +29,7 @@ nxcspray all 10.1.45.200 -u e.hills -p 'Il0vemyj0b2025!'
 ```
 <img width="1315" height="365" alt="image" src="https://github.com/user-attachments/assets/65453924-98c5-44c1-975c-bfb40968ef88" />
 
+
+# Acknowledgements
+
+This work is heavily based on the work of [NTHSec](https://github.com/NTHSec/nxcspray)
