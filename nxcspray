@@ -1,16 +1,37 @@
 #!/bin/bash
-
-# Usage:
-#   nxcspray <protocols|all> <targets> -u <username> [-p <password> | -H <hash>]
+#
+# nxcspray - Spray known credentials against multiple services with netexec
+# Usage: nxcspray <protocols|all> <targets> -u <username> [-p <password> | -H <hash>]
 #
 # Examples:
 #   nxcspray all 10.10.10.10 -u bob -p password
 #   nxcspray all 10.10.10.10 -u bob -H aad3b435b51404eeaad3b435b51404ee
 #   nxcspray smb,ldap,winrm hosts.txt -u bob -p password
 
-# ---- Argument Validation ----
-if [ "$#" -lt 4 ]; then
-    echo "[-] Usage: $0 <protocols|all> <targets> -u <username> [-p <password> | -H <hash>]"
+# ---- Usage / Help ----
+if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+    cat <<EOF
+Usage: $0 <protocols|all> <targets> -u <username> [-p <password> | -H <hash>]
+
+Arguments:
+  <protocols|all>   Comma-separated list of protocols (smb,ldap,winrm,rdp,mssql,ssh) or 'all'
+  <targets>         Target IP(s) or path to a file containing targets (one per line)
+  -u                Username to spray
+  -p                Password to use (if not using hash)
+  -H                NTLM hash to use (overrides -p if both provided)
+
+Examples:
+  $0 all 10.10.10.10 -u bob -p password
+  $0 all 10.10.10.10 -u bob -H aad3b435b51404eeaad3b435b51404ee
+  $0 smb,ldap,winrm hosts.txt -u bob -p password
+
+EOF
+    exit 1
+fi
+
+# ---- Argument count check ----
+if [ $# -lt 4 ]; then
+    echo "[-] Usage: $0 <protocols|all> <targets> -u <username> [-p <password> | -H <hash>]" >&2
     exit 1
 fi
 
@@ -22,24 +43,29 @@ USER=""
 PASS=""
 HASH=""
 
-while getopts "u:p:H:" opt; do
+# ---- Parse options ----
+while getopts "u:p:H:h" opt; do
     case $opt in
         u) USER="$OPTARG" ;;
         p) PASS="$OPTARG" ;;
         H) HASH="$OPTARG" ;;
-        *)
-            echo "[-] Invalid flag"
-            exit 1
-            ;;
+        h) echo "[-] Usage: $0 <protocols|all> <targets> -u <username> [-p <password> | -H <hash>]" >&2; exit 1 ;;
+        *) echo "[-] Invalid flag: -$OPTARG" >&2; exit 1 ;;
     esac
 done
 
-if [ -z "$USER" ] || ( [ -z "$PASS" ] && [ -z "$HASH" ] ); then
-    echo "[-] Missing required flags: -u <username> and either -p <password> or -H <hash>"
+# ---- Validate required args ----
+if [ -z "$USER" ]; then
+    echo "[-] Missing required flag: -u <username>" >&2
     exit 1
 fi
 
-# prefer hash when provided
+if [ -z "$PASS" ] && [ -z "$HASH" ]; then
+    echo "[-] Missing required credential: either -p <password> or -H <hash>" >&2
+    exit 1
+fi
+
+# ---- Prefer hash when provided ----
 if [ -n "$HASH" ]; then
     CRED_FLAG="-H"
     CRED_VALUE="$HASH"
@@ -49,25 +75,74 @@ else
 fi
 
 # ---- Protocol Handling ----
+PROTO_VALID=(smb ldap winrm rdp mssql ssh)
+
 if [ "$PROTOS_RAW" = "all" ]; then
-    PROTO_ARRAY=(smb ldap winrm rdp mssql ssh)
+    PROTO_ARRAY=( "${PROTO_VALID[@]}" )
 else
-    IFS=',' read -ra PROTO_ARRAY <<< "$PROTOS_RAW"
+    # Split comma-separated list, trim whitespace, validate each
+    PROTO_ARRAY=()
+    IFS=',' read -ra PROTO_PIECES <<< "$PROTOS_RAW"
+    for p in "${PROTO_PIECES[@]}"; do
+        p="$(echo "$p" | xargs)"  # trim leading/trailing whitespace
+        # Validate against known protocols
+        found=0
+        for v in "${PROTO_VALID[@]}"; do
+            if [ "$p" = "$v" ]; then
+                found=1
+                break
+            fi
+        done
+        if [ "$found" -eq 1 ]; then
+            PROTO_ARRAY+=("$p")
+        else
+            echo "[-] Unknown protocol '$p', skipping." >&2
+        fi
+    done
 fi
 
 # ---- Target Handling ----
 if [ -f "$TARGETS_RAW" ]; then
-    TARGETS=$(cat "$TARGETS_RAW")
+    # Read file into array, one line per target, skip blanks/comments
+    TARGETS=()
+    while IFS= read -r line || [ -n "$line" ]; do
+        # Trim whitespace and skip empty lines/comments
+        line="$(echo "$line" | xargs)"
+        if [ -n "$line" ] && [[ "$line" != \#* ]]; then
+            TARGETS+=("$line")
+        fi
+    done < "$TARGETS_RAW"
+    if [ ${#TARGETS[@]} -eq 0 ]; then
+        echo "[-] Target file is empty or contains no valid targets." >&2
+        exit 1
+    fi
 else
-    TARGETS="$TARGETS_RAW"
+    # Single target
+    TARGETS=("$TARGETS_RAW")
 fi
 
 # ---- Spray Loop ----
-for PROTO in "${PROTO_ARRAY[@]}"; do
-    echo "[+] Spraying protocol: $PROTO"
+TOTAL=${#PROTO_ARRAY[@]} * ${#TARGETS[@]}
+COUNTER=0
+echo "Starting credential spray of ${#TARGETS[@]} target(s) across ${#PROTO_ARRAY[@]} protocol(s)"
+echo "Using credential: ${CRED_FLAG} ${CRED_VALUE}"
+echo "User: $USER"
+echo ""
 
-    for TARGET in $TARGETS; do
-        echo "    -> Target: $TARGET"
-        nxc "$PROTO" "$TARGET" -u "$USER" $CRED_FLAG "$CRED_VALUE"
+for PROTO in "${PROTO_ARRAY[@]}"; do
+    echo "Spraying protocol: $PROTO"
+
+    for TARGET in "${TARGETS[@]}"; do
+        COUNTER=$((COUNTER + 1))
+        echo "    [$COUNTER/$TARGETS] Target: $TARGET ..."
+
+        # Run the spray; capture exit status
+        if nxc "$PROTO" "$TARGET" -u "$USER" $CRED_FLAG "$CRED_VALUE"; then
+            echo "    [OK] $TARGET"
+        else
+            echo "    [FAILED] $TARGET"
+        fi
     done
 done
+
+echo "Spray complete."
